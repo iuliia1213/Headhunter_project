@@ -61,9 +61,9 @@ tokenizer = Tokenizer(num_words=MAX_WORDS, oov_token='<OOV>')
 tokenizer.fit_on_texts(df['text'])
 sequences = tokenizer.texts_to_sequences(df['text'])
 
-lengths = [len(seq) for seq in sequences]
-print(f"Средняя длина последовательности: {np.mean(lengths):.2f}")
-print(f"Максимальная длина: {np.max(lengths)}")
+#lengths = [len(seq) for seq in sequences]
+#print(f"Средняя длина последовательности: {np.mean(lengths):.2f}")
+#print(f"Максимальная длина: {np.max(lengths)}")
 
 X_text = pad_sequences(sequences, maxlen=MAX_SEQ_LEN, padding='post', truncating='post')
 
@@ -78,81 +78,75 @@ y = label_encoder.fit_transform(df['name'])
 num_classes = len(np.unique(y))
 print(f"Количество классов: {num_classes}")
 
-# 8. Фильтрация редких классов
+# 8. Объединение редких классов
+# Условие: если класс встречается менее 2 раз, объединяем его в "другие" (новый класс)
 min_samples = 2
-print("Количество примеров в каждом классе (до фильтрации):")
-print(collections.Counter(y))
-
 class_counts = collections.Counter(y)
-valid_classes = {cls for cls, cnt in class_counts.items() if cnt >= min_samples}
 
-if not valid_classes:
-    raise ValueError(f"Нет классов с ≥ {min_samples} примерами. Уменьшите min_samples или проверьте данные.")
+# Создаем маппинг для классов
+new_y = y.copy()
+rare_class_indices = [cls for cls, cnt in class_counts.items() if cnt < min_samples]
 
-mask = np.array([label in valid_classes for label in y])
+# Создаем новый метки, заменяя редкие классы на -1 (или новый индекс)
+for idx in rare_class_indices:
+    new_y[y == idx] = -1  # -1 - обозначает "другие" классы
 
-X_text_filtered = X_text[mask]
-X_salary_filtered = X_salary[mask]
-y_filtered = y[mask]
+# Перекодируем метки с учетом новых
+# Для этого создадим новую метку для "других"
+# Изначально -1, потом перекодируем
+labels_unique = np.unique(new_y)
+# Создадим маппинг
+label_map = {}
+for i, label in enumerate(labels_unique):
+    label_map[label] = i
 
-print("Распределение классов после фильтрации:")
-print(collections.Counter(y_filtered))
+# Применяем маппинг
+y_mapped = np.array([label_map[label] for label in new_y])
 
-if len(y_filtered) == 0:
-    raise ValueError("После фильтрации данные пусты. Проверьте min_samples и распределение классов.")
+# Обновляем переменные для обучения
+y = y_mapped
+num_classes = len(np.unique(y))
+print(f"Обновленное количество классов после объединения редких: {num_classes}")
+
 
 # 9. Разделение данных (со стратификацией)
 sss = StratifiedShuffleSplit(n_splits=1, test_size=0.40, random_state=42)
-for train_idx, test_idx in sss.split(X_text_filtered, y_filtered):
-    X_text_train, X_text_test = X_text_filtered[train_idx], X_text_filtered[test_idx]
-    X_salary_train, X_salary_test = X_salary_filtered[train_idx], X_salary_filtered[test_idx]
-    y_train, y_test = y_filtered[train_idx], y_filtered[test_idx]
+for train_idx, test_idx in sss.split(X_text, y):
+    X_text_train, X_text_test = X_text[train_idx], X_text[test_idx]
+    X_salary_train, X_salary_test = X_salary[train_idx], X_salary[test_idx]
+    y_train, y_test = y[train_idx], y[test_idx]
 
-print(f"Train size: {X_text_train.shape[0]}, Test size: {X_text_test.shape[0]}")
 
 # 10. Архитектура модели (два входа)
 text_input = Input(shape=(MAX_SEQ_LEN,), name='text_input')
 salary_input = Input(shape=(1,), name='salary_input')
 
 # Обработка текста
-embedding = Embedding(
-    input_dim=min(len(tokenizer.word_index) + 1, MAX_WORDS),
-    output_dim=200,
-    input_length=MAX_SEQ_LEN
-)(text_input)
-
-text_out = BatchNormalization()(GlobalMaxPooling1D()(embedding))
+embedding = Embedding(input_dim=min(len(tokenizer.word_index) + 1, MAX_WORDS), output_dim=128, input_length=MAX_SEQ_LEN)(text_input)
+text_out = GlobalMaxPooling1D()(embedding)
 salary_out = Dense(16, activation='relu')(salary_input)
 
 # Объединение признаков
 combined = Concatenate()([text_out, salary_out])
-dense1 = Dense(256, activation='relu', kernel_regularizer=l2(1e-3))(combined)
+dense1 = Dense(128, activation='relu', kernel_regularizer=l2(1e-4))(combined)
 dropout1 = Dropout(0.5)(dense1)
-dense2 = Dense(128, activation='relu', kernel_regularizer=l2(1e-3))(dropout1)
-dropout2 = Dropout(0.4)(dense2)
-dense3 = Dense(64, activation='relu', kernel_regularizer=l2(1e-3))(dropout2)
-dropout3 = Dropout(0.3)(dense3)
-output = Dense(num_classes, activation='softmax')(dropout3)
+output = Dense(num_classes, activation='softmax')(dropout1)
 
 model = Model(inputs=[text_input, salary_input], outputs=output)
 
-# 11. Компиляция модели
-model.compile(
-    loss='sparse_categorical_crossentropy',
-    optimizer='adam',
-    metrics=['accuracy', tf.keras.metrics.SparseTopKCategoricalAccuracy(k=3)]
-)
+# 12. Компиляция модели
+model.compile(loss='sparse_categorical_crossentropy', optimizer='adam', metrics=['accuracy'])
 
 # 12. Обратные вызовы
 early_stop = EarlyStopping(
     monitor='val_loss',
-    patience=7,
+    patience=5,
     restore_best_weights=True
 )
 reduce_lr = ReduceLROnPlateau(
     monitor='val_loss',
     factor=0.5,
-    patience=3,
+    patience=2,
     min_lr=1e-7
 )
 
@@ -168,29 +162,21 @@ history = model.fit(
 )
 
 # 14. Оценка
-# Перед вызовом evaluate проверим формы
-print("X_text_test shape:", X_text_test.shape)
-print("X_salary_test shape:", X_salary_test.shape)
-print("y_test shape:", y_test.shape)
-
-# Проверим, что X_salary_test имеет форму (n_samples, 1)
-
-
-loss, accuracy, top3 = model.evaluate([X_text_test, X_salary_test], y_test, verbose=0)
+loss, accuracy = model.evaluate([X_text_test, X_salary_test], y_test, verbose=0)
 print(f"\nTest Loss: {loss:.4f}")
 print(f"Test Accuracy: {accuracy:.4f}")
-print(f"Top-3 Accuracy: {top3:.4f}")
 
 # Предсказания
 y_pred = np.argmax(model.predict([X_text_test, X_salary_test]), axis=1)
 
-# Отчёт
-labels_in_report = np.unique(np.concatenate([y_test, y_pred]))
-class_names_in_report = label_encoder.inverse_transform(labels_in_report)
+# Получение уникальных классов в тестовой выборке
+unique_classes_in_test = np.unique(y_test)
 
-print("\nClassification Report:")
-print(classification_report(y_test, y_pred, labels=labels_in_report, target_names=class_names_in_report))
+# Передача соответствующих имен классов
+target_names = label_encoder.classes_[unique_classes_in_test]
 
+print("Classification Report:")
+print(classification_report(y_test, y_pred, target_names=target_names))
 # Графики обучения
 plt.figure(figsize=(12, 5))
 plt.subplot(1, 2, 1)
@@ -202,10 +188,8 @@ plt.title('Training and Validation Loss')
 plt.legend()
 
 plt.subplot(1, 2, 2)
-accuracy_key = 'accuracy' if 'accuracy' in history.history else 'acc'
-val_accuracy_key = 'val_accuracy' if 'val_accuracy' in history.history else 'val_acc'
-plt.plot(history.history[accuracy_key], label='Train Accuracy')
-plt.plot(history.history[val_accuracy_key], label='Validation Accuracy')
+plt.plot(history.history['accuracy'], label='Train Accuracy')
+plt.plot(history.history['val_accuracy'], label='Validation Accuracy')
 plt.xlabel('Epochs')
 plt.ylabel('Accuracy')
 plt.title('Training and Validation Accuracy')
@@ -215,4 +199,5 @@ plt.tight_layout()
 plt.show()
 
 # Сохранение модели
+
 model.save('headhunter_model.h5')
