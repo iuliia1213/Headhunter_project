@@ -110,7 +110,7 @@ print(f"Обновленное количество классов после о
 
 
 # 9. Разделение данных (со стратификацией)
-sss = StratifiedShuffleSplit(n_splits=1, test_size=0.40, random_state=42)
+sss = StratifiedShuffleSplit(n_splits=1, test_size=0.45, random_state=42)
 for train_idx, test_idx in sss.split(X_text, y):
     X_text_train, X_text_test = X_text[train_idx], X_text[test_idx]
     X_salary_train, X_salary_test = X_salary[train_idx], X_salary[test_idx]
@@ -129,7 +129,7 @@ salary_out = Dense(16, activation='relu')(salary_input)
 # Объединение признаков
 combined = Concatenate()([text_out, salary_out])
 dense1 = Dense(128, activation='relu', kernel_regularizer=l2(1e-4))(combined)
-dropout1 = Dropout(0.5)(dense1)
+dropout1 = Dropout(0.7)(dense1)
 output = Dense(num_classes, activation='softmax')(dropout1)
 
 model = Model(inputs=[text_input, salary_input], outputs=output)
@@ -155,7 +155,7 @@ history = model.fit(
     [X_text_train, X_salary_train], 
     y_train,
     epochs=100,
-    batch_size=32,
+    batch_size=128,
     validation_data=([X_text_test, X_salary_test], y_test), 
     callbacks=[early_stop, reduce_lr],
     verbose=1
